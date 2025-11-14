@@ -46,17 +46,21 @@ streamlit run apollo_org_enrichment.py
 
 The enriched CSV will include:
 - Your original columns (all preserved)
-- Standardized columns from your mapping:
-  - `company_domain` - Mapped from your selected column (or enriched by Clearbit)
-  - `company_name` - Mapped from your selected column
+- **Standardized Company Context:**
+  - `company_name` - Official company name (from Apollo or your mapping)
+  - `domain` - Company website domain (from your mapping or enriched by Clearbit)
   - `domain_source` - Tracks where domain came from:
     - `original` - Domain was in your original CSV
     - `clearbit` - Domain was found by Clearbit using company name
     - `not_found` - Clearbit couldn't find a domain
     - (empty) - No company name provided for lookup
-- New enriched fields from Apollo:
-  - `org_name` - Official company name
-  - `org_website` - Company website URL
+- **Standardized Location (Headquarters):**
+  - `city` - City
+  - `state` - State/Province
+  - `country` - Country
+- **Standardized Contact Info (Company-level):**
+  - `phone_number` - Company phone number
+- **Organization-Specific Fields (Firmographic Data):**
   - `org_industry` - Industry/sector
   - `org_keywords` - Related keywords (comma-separated)
   - `org_description` - Short company description
@@ -65,9 +69,7 @@ The enriched CSV will include:
   - `org_linkedin_url` - LinkedIn company page
   - `org_facebook_url` - Facebook page
   - `org_twitter_url` - Twitter/X profile
-  - `org_phone` - Company phone number
-  - `org_primary_domain` - Primary domain
-  - `org_primary_phone` - Primary phone number
+  - `org_primary_phone` - Primary phone number (alternate)
   - `org_technologies` - Technology stack (comma-separated)
 
 ## Rate Limits

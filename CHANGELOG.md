@@ -4,6 +4,61 @@ All notable changes to the Apollo Bulk Lead Enrichment Tool will be documented i
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.5.0] - 2025-11-14
+
+### Added
+- **Email Validation with IPQS API**: Automatic email validation after Apollo enrichment
+  - Optional IPQS API key configuration in sidebar
+  - Validates email deliverability, detects disposable emails, checks fraud scores
+  - New output fields:
+    - `email_status` - Validation status (valid, invalid, valid_disposable, valid_catch_all, etc.)
+    - `email_fraud_score` - Fraud score from 0-100
+    - `email_deliverability` - Deliverability rating (high, medium, low)
+    - `email_leaked` - Whether email appears in data breaches
+  - Intelligent rate limiting for IPQS (60/min default)
+  - Real-time validation summary after enrichment
+  - Debug mode support for IPQS API calls
+- Waterfall enrichment architecture: Clearbit → Apollo → IPQS
+
+### Changed
+- **BREAKING: Standardized field names** across both tools to support waterfall enrichment architecture
+  - Lead Enrichment Tool changes:
+    - `company_domain` → `domain`
+    - `phone` → `phone_number`
+    - Added: `email_status` (now populated by IPQS validation)
+    - Added: `email_fraud_score`, `email_deliverability`, `email_leaked` (IPQS validation fields)
+    - Added: `city`, `state`, `country` (location fields)
+  - Organization Enrichment Tool changes:
+    - `org_name` → `company_name` (standardized)
+    - `org_website` → `domain` (standardized)
+    - `org_phone` → `phone_number` (standardized)
+    - Removed: `org_primary_domain` (merged into `domain`)
+    - Added: `city`, `state`, `country` (headquarters location)
+- Updated all documentation to reflect standardized field schema
+
+### Added
+- Standardized field categories for multi-API waterfall enrichment:
+  - **Contact Info:** `first_name`, `last_name`, `email`, `email_status`, `phone_number`
+  - **Location:** `city`, `state`, `country`
+  - **Professional:** `title`, `linkedin_url`
+  - **Company Context:** `company_name`, `domain`
+- Organization-specific fields now prefixed with `org_` to distinguish from contact-level data
+
+### Fixed
+- **CSV handling for messy input files**:
+  - Automatically removes "Unnamed" columns from pandas (caused by trailing commas)
+  - Removes completely empty columns
+  - Strips whitespace from column names
+  - Removes columns with only empty strings
+  - Ensures output CSV only contains meaningful columns (no unnamed/empty columns)
+- Clean output that only includes mapped input columns and enriched fields
+
+### Improved
+- Field naming consistency across both tools
+- Easier integration with other enrichment APIs
+- Better support for future waterfall enrichment workflows
+- CSV import now handles any input format, including files with trailing commas or formatting issues
+
 ## [1.4.1] - 2025-11-03
 
 ### Fixed

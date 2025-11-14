@@ -242,16 +242,17 @@ class OrganizationEnricher:
         company_name_col = column_mapping.get('company_name')
 
         for idx, row in df.iterrows():
-            original_row = df.iloc[idx].to_dict()
+            # Create a clean original_row dict with ONLY the data we want to preserve
+            original_row = {}
 
             # Get domain
             domain = None
             if company_domain_col and pd.notna(row.get(company_domain_col)):
                 domain = str(row[company_domain_col]).strip()
 
-            # Add mapped original fields
+            # Add mapped original fields (standardized names)
             if company_domain_col:
-                original_row['company_domain'] = df.iloc[idx].get(company_domain_col, '')
+                original_row['domain'] = df.iloc[idx].get(company_domain_col, '')
             if company_name_col:
                 original_row['company_name'] = df.iloc[idx].get(company_name_col, '')
 
@@ -263,8 +264,19 @@ class OrganizationEnricher:
                 org_data = self.enrich_organization(domain)
 
                 if org_data:
-                    original_row['org_name'] = org_data.get('name', '')
-                    original_row['org_website'] = org_data.get('website_url', '')
+                    # Standardized Company Context fields
+                    original_row['company_name'] = org_data.get('name', '') or original_row.get('company_name', '')
+                    original_row['domain'] = org_data.get('website_url', '') or domain
+
+                    # Location (headquarters)
+                    original_row['city'] = org_data.get('city', '')
+                    original_row['state'] = org_data.get('state', '')
+                    original_row['country'] = org_data.get('country', '')
+
+                    # Contact Info (company-level)
+                    original_row['phone_number'] = org_data.get('phone', '')
+
+                    # Organization-specific fields (firmographic data)
                     original_row['org_industry'] = org_data.get('industry', '')
                     original_row['org_keywords'] = ', '.join(org_data.get('keywords', []))
                     original_row['org_description'] = org_data.get('short_description', '')
@@ -273,15 +285,12 @@ class OrganizationEnricher:
                     original_row['org_linkedin_url'] = org_data.get('linkedin_url', '')
                     original_row['org_facebook_url'] = org_data.get('facebook_url', '')
                     original_row['org_twitter_url'] = org_data.get('twitter_url', '')
-                    original_row['org_phone'] = org_data.get('phone', '')
 
-                    # Address fields
-                    if org_data.get('primary_domain'):
-                        original_row['org_primary_domain'] = org_data['primary_domain']
-
-                    # Get headquarters address
+                    # Get primary phone
                     if org_data.get('primary_phone'):
                         original_row['org_primary_phone'] = org_data['primary_phone'].get('number', '')
+                    else:
+                        original_row['org_primary_phone'] = ''
 
                     # Technology stack
                     if org_data.get('current_technologies'):
@@ -292,8 +301,15 @@ class OrganizationEnricher:
 
                 else:
                     # Add empty enriched fields if no match
-                    original_row['org_name'] = ''
-                    original_row['org_website'] = ''
+                    # Location
+                    original_row['city'] = ''
+                    original_row['state'] = ''
+                    original_row['country'] = ''
+
+                    # Contact Info
+                    original_row['phone_number'] = ''
+
+                    # Organization-specific fields
                     original_row['org_industry'] = ''
                     original_row['org_keywords'] = ''
                     original_row['org_description'] = ''
@@ -302,14 +318,19 @@ class OrganizationEnricher:
                     original_row['org_linkedin_url'] = ''
                     original_row['org_facebook_url'] = ''
                     original_row['org_twitter_url'] = ''
-                    original_row['org_phone'] = ''
-                    original_row['org_primary_domain'] = ''
                     original_row['org_primary_phone'] = ''
                     original_row['org_technologies'] = ''
             else:
                 # No domain - add empty fields
-                original_row['org_name'] = ''
-                original_row['org_website'] = ''
+                # Location
+                original_row['city'] = ''
+                original_row['state'] = ''
+                original_row['country'] = ''
+
+                # Contact Info
+                original_row['phone_number'] = ''
+
+                # Organization-specific fields
                 original_row['org_industry'] = ''
                 original_row['org_keywords'] = ''
                 original_row['org_description'] = ''
@@ -318,8 +339,6 @@ class OrganizationEnricher:
                 original_row['org_linkedin_url'] = ''
                 original_row['org_facebook_url'] = ''
                 original_row['org_twitter_url'] = ''
-                original_row['org_phone'] = ''
-                original_row['org_primary_domain'] = ''
                 original_row['org_primary_phone'] = ''
                 original_row['org_technologies'] = ''
 
@@ -377,7 +396,25 @@ def main():
     uploaded_file = st.file_uploader("Choose CSV file", type=['csv'])
 
     if uploaded_file:
+        # Read CSV
         df = pd.read_csv(uploaded_file)
+
+        # Clean the dataframe
+        # 1. Remove columns with "Unnamed" in the name (pandas auto-generates these for empty columns)
+        df = df.loc[:, ~df.columns.str.contains('^Unnamed')]
+
+        # 2. Remove completely empty columns
+        df = df.dropna(axis=1, how='all')
+
+        # 3. Strip whitespace from column names
+        df.columns = df.columns.str.strip()
+
+        # 4. Remove columns that are all empty strings
+        for col in df.columns:
+            if df[col].astype(str).str.strip().eq('').all():
+                df = df.drop(columns=[col])
+
+        st.success(f"✅ Loaded CSV with {len(df.columns)} columns and {len(df)} rows")
 
         st.subheader("Preview")
         st.dataframe(df.head(10), use_container_width=True)

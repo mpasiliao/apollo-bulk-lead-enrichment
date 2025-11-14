@@ -5,14 +5,15 @@ Two powerful tools for enriching data in bulk using Apollo.io API:
 1. **Lead Enrichment** (`apollo_enrichment.py`) - Enrich contact/people data
 2. **Organization Enrichment** (`apollo_org_enrichment.py`) - Enrich company/organization data
 
-Both tools feature automatic domain discovery using Clearbit API (no API key required).
+Both tools feature automatic domain discovery using Clearbit API (no API key required). The lead enrichment tool also supports optional email validation via IPQS API.
 
 ## Which Tool to Use?
 
 ### Lead Enrichment Tool
 **Use for:** Finding contact information for specific people
 - **Input:** First name, last name, company domain (and optionally company name)
-- **Output:** Email, phone, LinkedIn, job title, seniority, departments
+- **Output:** Email (with optional validation), phone, LinkedIn, job title, seniority, departments, location
+- **Validation:** Optional IPQS email validation for deliverability, fraud detection, and breach checking
 - **Run:** `streamlit run apollo_enrichment.py`
 - **Docs:** See main README sections below
 
@@ -40,7 +41,12 @@ pip install -r requirements.txt
    - Go to apollo.io → Settings → Integrations → API
    - Create or copy your API key
 
-4. Run the tool:
+4. (Optional) Get your IPQS API key for email validation:
+   - Go to ipqualityscore.com → Sign up for free account
+   - Get your API key from the dashboard
+   - Note: Free tier includes 5,000 email validations/month
+
+5. Run the tool:
 ```bash
 streamlit run apollo_enrichment.py
 ```
@@ -50,7 +56,8 @@ streamlit run apollo_enrichment.py
 1. **Prepare your CSV** with lead data (any column names are fine)
 
 2. **Configure settings** in the sidebar:
-   - Enter your Apollo API key
+   - Enter your Apollo API key (required)
+   - Optional: Enter your IPQS API key to enable email validation
    - Select your plan (determines rate limits)
    - Optional: Enable "Show Debug Messages" to see API request/response details
 
@@ -63,6 +70,7 @@ streamlit run apollo_enrichment.py
 4. **Click "Start Enrichment"** to begin processing:
    - **Step 1**: Tool automatically enriches missing domains using Clearbit (if company_name is provided)
    - **Step 2**: Apollo enriches all leads with email, title, LinkedIn, etc.
+   - **Step 2 (cont)**: If IPQS API key provided, validates all enriched emails
 
 5. **Download results** when complete
 
@@ -70,21 +78,38 @@ streamlit run apollo_enrichment.py
 
 The enriched CSV will include:
 - Your original columns (all preserved)
-- Standardized columns from your mapping:
+- **Standardized Contact Info:**
   - `first_name` - Mapped from your selected column
   - `last_name` - Mapped from your selected column
-  - `company_domain` - Mapped from your selected column (or enriched by Clearbit)
+  - `email` - Work email address
+  - `email_status` - Email validation status:
+    - `valid` - Email is valid and deliverable
+    - `valid_disposable` - Valid but disposable email (e.g., temp-mail services)
+    - `valid_catch_all` - Valid but catch-all domain (accepts all emails)
+    - `invalid` - Email is invalid/undeliverable
+    - `not_validated` - IPQS API key not provided
+    - `no_match` - Apollo couldn't find the person
+    - `validation_failed` - IPQS validation encountered an error
+  - `email_fraud_score` - IPQS fraud score (0-100, higher = riskier)
+  - `email_deliverability` - Deliverability status (high, medium, low)
+  - `email_leaked` - Whether email was found in data breaches (true/false)
+  - `phone_number` - Phone number
+- **Standardized Location:**
+  - `city` - City
+  - `state` - State/Province
+  - `country` - Country
+- **Standardized Professional:**
+  - `title` - Job title
+  - `linkedin_url` - LinkedIn profile URL
+- **Standardized Company Context:**
   - `company_name` - Mapped from your selected column (if provided)
+  - `domain` - Company domain (mapped from your column or enriched by Clearbit)
   - `domain_source` - Tracks where domain came from:
     - `original` - Domain was in your original CSV
     - `clearbit` - Domain was found by Clearbit using company name
     - `not_found` - Clearbit couldn't find a domain
     - (empty) - No company name provided for lookup
-- New enriched fields from Apollo:
-  - `email` - Work email
-  - `title` - Job title
-  - `linkedin_url` - LinkedIn profile
-  - `phone` - Phone number
+- **Additional Fields:**
   - `seniority` - Seniority level
   - `departments` - Departments (comma-separated)
 
@@ -97,11 +122,20 @@ The enriched CSV will include:
 ### Clearbit API (Domain Enrichment)
 **Free:** 600 requests/min (no API key required)
 
-The tool automatically handles rate limiting for both APIs and waits when limits are hit.
+### IPQS API (Email Validation)
+**Free Tier:** 5,000 validations/month, ~60/min
+**Paid Plans:** Higher limits based on subscription
+
+The tool automatically handles rate limiting for all APIs and waits when limits are hit.
 
 ## CSV Example
 
-Your CSV can have any column names. Here are some examples:
+Your CSV can have any column names. The tool automatically cleans:
+- Empty/unnamed columns (e.g., from trailing commas)
+- Columns with only whitespace
+- Columns named "Unnamed: X"
+
+Here are some examples:
 
 **Example 1 - Simple format:**
 ```csv
@@ -130,11 +164,14 @@ Just map your columns in the UI after upload!
 
 - **Flexible Column Mapping**: Upload any CSV format and map columns via UI
 - **Automatic Domain Enrichment**: Missing domains automatically enriched using Clearbit (free, no API key required)
-- **Two-Step Enrichment Process**:
+- **Waterfall Enrichment Process**:
   1. Clearbit finds missing domains from company names
   2. Apollo enriches leads with contact info
+  3. IPQS validates enriched emails (optional)
+- **Email Validation with IPQS**: Verify email deliverability, detect disposable emails, check fraud scores, and identify leaked credentials
 - **Domain Source Tracking**: See which domains were original, enriched by Clearbit, or not found
 - **Batch Processing**: Processes 10 leads per API call for efficiency
+- **Intelligent Rate Limiting**: Automatically handles rate limits for Apollo, Clearbit, and IPQS
 - **Auto-Retry**: Automatically retries on rate limit errors
 - **Real-time Progress**: Displays progress bar and status updates
 - **Debug Mode**: Toggle debug messages to troubleshoot API issues

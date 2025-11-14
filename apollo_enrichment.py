@@ -8,8 +8,9 @@ from datetime import datetime
 import os
 
 class ApolloEnricher:
-    def __init__(self, api_key: str, rate_limits: Dict[str, int], debug_mode: bool = False):
+    def __init__(self, api_key: str, rate_limits: Dict[str, int], debug_mode: bool = False, ipqs_api_key: Optional[str] = None):
         self.api_key = api_key
+        self.ipqs_api_key = ipqs_api_key
         self.rate_limits = rate_limits
         self.base_url = "https://api.apollo.io/api/v1"
         self.debug_mode = debug_mode
@@ -22,6 +23,10 @@ class ApolloEnricher:
         # Rate limiting tracking - Clearbit (600/min)
         self.clearbit_minute_calls = []
         self.clearbit_rate_limit = 600
+
+        # Rate limiting tracking - IPQS (varies by plan, default conservative)
+        self.ipqs_minute_calls = []
+        self.ipqs_rate_limit = 60  # Conservative default: 60/min
 
     def _check_clearbit_rate_limit(self):
         """Check if we can make a Clearbit request without exceeding rate limits"""
@@ -41,6 +46,85 @@ class ApolloEnricher:
         """Record that a Clearbit call was made"""
         now = time.time()
         self.clearbit_minute_calls.append(now)
+
+    def _check_ipqs_rate_limit(self):
+        """Check if we can make an IPQS request without exceeding rate limits"""
+        now = time.time()
+
+        # Clean old timestamps (older than 1 minute)
+        self.ipqs_minute_calls = [t for t in self.ipqs_minute_calls if now - t < 60]
+
+        # Check if we're at the limit
+        if len(self.ipqs_minute_calls) >= self.ipqs_rate_limit:
+            wait_time = 60 - (now - self.ipqs_minute_calls[0])
+            return False, wait_time
+
+        return True, 0
+
+    def _record_ipqs_call(self):
+        """Record that an IPQS call was made"""
+        now = time.time()
+        self.ipqs_minute_calls.append(now)
+
+    def validate_email_ipqs(self, email: str) -> Dict[str, any]:
+        """Validate email using IPQS API and return validation details."""
+        if not email or pd.isna(email) or not self.ipqs_api_key:
+            return {
+                'status': 'not_validated',
+                'valid': None,
+                'disposable': None,
+                'fraud_score': None
+            }
+
+        # Check rate limit before making request
+        can_proceed, wait_time = self._check_ipqs_rate_limit()
+        if not can_proceed:
+            if self.debug_mode:
+                st.write(f"DEBUG - IPQS rate limit reached, waiting {wait_time:.1f} seconds...")
+            time.sleep(wait_time + 1)
+
+        url = "https://ipqualityscore.com/api/json/email"
+        params = {
+            "key": self.ipqs_api_key,
+            "email": str(email).strip(),
+            "fast": "true",  # Use fast mode for quicker validation
+            "timeout": "5"   # 5 second timeout
+        }
+
+        try:
+            response = requests.get(url, params=params, timeout=10)
+            self._record_ipqs_call()  # Record call immediately after making it
+
+            response.raise_for_status()
+            data = response.json()
+
+            if self.debug_mode:
+                st.write(f"DEBUG - IPQS validation for '{email}':", data)
+
+            # Extract key validation details
+            result = {
+                'status': 'validated',
+                'valid': data.get('valid', False),
+                'disposable': data.get('disposable', False),
+                'fraud_score': data.get('fraud_score', 0),
+                'deliverability': data.get('deliverability', 'unknown'),
+                'catch_all': data.get('catch_all', False),
+                'leaked': data.get('leaked', False),
+                'overall_score': data.get('overall_score', 0)
+            }
+
+            return result
+
+        except Exception as e:
+            if self.debug_mode:
+                st.write(f"DEBUG - IPQS error for '{email}': {str(e)}")
+            return {
+                'status': 'validation_failed',
+                'valid': None,
+                'disposable': None,
+                'fraud_score': None,
+                'error': str(e)
+            }
 
     def get_company_domain(self, company_name: str) -> Optional[str]:
         """Get company domain from company name using Clearbit Autocomplete API."""
@@ -258,43 +342,100 @@ class ApolloEnricher:
                     # Try both 'domain' and 'organization_domain' for better matching
                     person['domain'] = str(row[column_mapping['company_domain']]).strip()
                 people.append(person)
-            
+
             # Enrich batch
             enriched = self.enrich_batch(people)
-            
+
             # Merge results back
             for j, enriched_person in enumerate(enriched):
                 row_index = i + j
                 if row_index < total_rows:
-                    original_row = df.iloc[row_index].to_dict()
+                    # Create a clean original_row dict with ONLY the data we want to preserve
+                    original_row = {}
 
-                    # Add mapped original fields for clarity
+                    # Add mapped original fields for clarity (standardized names)
                     if column_mapping.get('first_name'):
                         original_row['first_name'] = df.iloc[row_index].get(column_mapping['first_name'], '')
                     if column_mapping.get('last_name'):
                         original_row['last_name'] = df.iloc[row_index].get(column_mapping['last_name'], '')
                     if column_mapping.get('company_domain'):
-                        original_row['company_domain'] = df.iloc[row_index].get(column_mapping['company_domain'], '')
+                        original_row['domain'] = df.iloc[row_index].get(column_mapping['company_domain'], '')
                     if column_mapping.get('company_name'):
                         original_row['company_name'] = df.iloc[row_index].get(column_mapping['company_name'], '')
 
                     # Add domain source tracking
                     original_row['domain_source'] = df.iloc[row_index].get('domain_source', '')
 
-                    # Add enriched fields
+                    # Add enriched fields (standardized field names)
                     if enriched_person:
-                        original_row['email'] = enriched_person.get('email', '')
+                        # Contact Info
+                        email = enriched_person.get('email', '')
+                        original_row['email'] = email
+
+                        # Validate email with IPQS if API key is provided
+                        if self.ipqs_api_key and email:
+                            validation_result = self.validate_email_ipqs(email)
+                            # Format email_status based on validation results
+                            if validation_result['status'] == 'validated':
+                                if validation_result['valid']:
+                                    if validation_result['disposable']:
+                                        original_row['email_status'] = 'valid_disposable'
+                                    elif validation_result['catch_all']:
+                                        original_row['email_status'] = 'valid_catch_all'
+                                    else:
+                                        original_row['email_status'] = 'valid'
+                                else:
+                                    original_row['email_status'] = 'invalid'
+
+                                # Add detailed validation fields
+                                original_row['email_fraud_score'] = validation_result.get('fraud_score', '')
+                                original_row['email_deliverability'] = validation_result.get('deliverability', '')
+                                original_row['email_leaked'] = validation_result.get('leaked', '')
+                            else:
+                                original_row['email_status'] = validation_result['status']
+                                original_row['email_fraud_score'] = ''
+                                original_row['email_deliverability'] = ''
+                                original_row['email_leaked'] = ''
+                        else:
+                            original_row['email_status'] = 'not_validated'
+                            original_row['email_fraud_score'] = ''
+                            original_row['email_deliverability'] = ''
+                            original_row['email_leaked'] = ''
+
+                        original_row['phone_number'] = enriched_person.get('phone_numbers', [{}])[0].get('sanitized_number', '') if enriched_person.get('phone_numbers') else ''
+
+                        # Professional
                         original_row['title'] = enriched_person.get('title', '')
                         original_row['linkedin_url'] = enriched_person.get('linkedin_url', '')
-                        original_row['phone'] = enriched_person.get('phone_numbers', [{}])[0].get('sanitized_number', '') if enriched_person.get('phone_numbers') else ''
+
+                        # Location
+                        original_row['city'] = enriched_person.get('city', '')
+                        original_row['state'] = enriched_person.get('state', '')
+                        original_row['country'] = enriched_person.get('country', '')
+
+                        # Additional fields (for backwards compatibility/extra data)
                         original_row['seniority'] = enriched_person.get('seniority', '')
                         original_row['departments'] = ', '.join(enriched_person.get('departments', []))
                     else:
                         # Add empty enriched fields if no match
+                        # Contact Info
                         original_row['email'] = ''
+                        original_row['email_status'] = 'no_match'
+                        original_row['email_fraud_score'] = ''
+                        original_row['email_deliverability'] = ''
+                        original_row['email_leaked'] = ''
+                        original_row['phone_number'] = ''
+
+                        # Professional
                         original_row['title'] = ''
                         original_row['linkedin_url'] = ''
-                        original_row['phone'] = ''
+
+                        # Location
+                        original_row['city'] = ''
+                        original_row['state'] = ''
+                        original_row['country'] = ''
+
+                        # Additional fields
                         original_row['seniority'] = ''
                         original_row['departments'] = ''
 
@@ -315,9 +456,21 @@ def main():
     # Sidebar configuration
     with st.sidebar:
         st.header("Configuration")
-        
+
         api_key = st.text_input("Apollo API Key", type="password", help="Get your API key from Apollo.io Settings")
-        
+
+        st.divider()
+
+        st.subheader("Email Validation (Optional)")
+        ipqs_api_key = st.text_input("IPQS API Key", type="password", help="Optional: Get your API key from IPQualityScore.com for email validation")
+
+        if ipqs_api_key:
+            st.success("✅ Email validation enabled")
+        else:
+            st.info("💡 Add IPQS API key to validate emails")
+
+        st.divider()
+
         st.subheader("Rate Limits")
         st.markdown("Set according to your Apollo plan")
         
@@ -352,7 +505,25 @@ def main():
     uploaded_file = st.file_uploader("Choose CSV file", type=['csv'])
 
     if uploaded_file:
+        # Read CSV
         df = pd.read_csv(uploaded_file)
+
+        # Clean the dataframe
+        # 1. Remove columns with "Unnamed" in the name (pandas auto-generates these for empty columns)
+        df = df.loc[:, ~df.columns.str.contains('^Unnamed')]
+
+        # 2. Remove completely empty columns
+        df = df.dropna(axis=1, how='all')
+
+        # 3. Strip whitespace from column names
+        df.columns = df.columns.str.strip()
+
+        # 4. Remove columns that are all empty strings
+        for col in df.columns:
+            if df[col].astype(str).str.strip().eq('').all():
+                df = df.drop(columns=[col])
+
+        st.success(f"✅ Loaded CSV with {len(df.columns)} columns and {len(df)} rows")
 
         st.subheader("Preview")
         st.dataframe(df.head(10), use_container_width=True)
@@ -420,7 +591,7 @@ def main():
                 if not api_key:
                     st.error("Please enter your Apollo API key in the sidebar")
                 else:
-                    enricher = ApolloEnricher(api_key, rate_limits, debug_mode)
+                    enricher = ApolloEnricher(api_key, rate_limits, debug_mode, ipqs_api_key)
 
                     progress_bar = st.progress(0)
                     status_text = st.empty()
@@ -435,11 +606,20 @@ def main():
                     with st.spinner("Step 1: Enriching domains with Clearbit..."):
                         df_with_domains = enricher.enrich_domains(df, column_mapping, update_progress)
 
-                    # Step 2: Enrich leads with Apollo
-                    with st.spinner("Step 2: Enriching leads with Apollo..."):
+                    # Step 2: Enrich leads with Apollo (includes email validation if IPQS enabled)
+                    validation_msg = " + validating emails with IPQS" if ipqs_api_key else ""
+                    with st.spinner(f"Step 2: Enriching leads with Apollo{validation_msg}..."):
                         enriched_df = enricher.process_csv(df_with_domains, update_progress, column_mapping)
 
                     elapsed_time = time.time() - start_time
+
+                    # Show validation summary if IPQS was used
+                    if ipqs_api_key:
+                        validated_emails = enriched_df[enriched_df['email_status'] != 'not_validated']
+                        if len(validated_emails) > 0:
+                            valid_count = len(validated_emails[validated_emails['email_status'] == 'valid'])
+                            total_validated = len(validated_emails[validated_emails['email_status'].isin(['valid', 'invalid', 'valid_disposable', 'valid_catch_all'])])
+                            st.info(f"📧 Email Validation: {valid_count}/{total_validated} emails are valid")
 
                     st.success(f"✅ All enrichment complete! ({int(elapsed_time)}s)")
 
